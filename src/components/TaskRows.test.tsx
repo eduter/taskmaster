@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library';
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Task } from '../db/types.ts';
 import { TaskRows } from './TaskRows.tsx';
@@ -111,6 +112,68 @@ describe('TaskRows', () => {
         await vi.waitFor(() => expect(removeTask).toHaveBeenCalledWith('future-task'));
     });
 
+    it.each([
+        'mouse',
+        'touch',
+    ])('keeps checked styling after a %s swipe until persisted state arrives', async (pointerType) => {
+        const task = makeTask();
+        const [completed, setCompleted] = createSignal(false);
+        Object.defineProperty(task, 'completed', { get: completed });
+        const { container } = render(() => <TaskRows items={[task]} onReorder={() => {}} onOpen={() => {}} />);
+        const surface = getSurface(container);
+        Object.defineProperty(surface, 'clientWidth', { value: 300 });
+        const isChecked = () => container.querySelector('.task-card--completed') !== null;
+
+        swipeRow(surface, pointerType, 150);
+        expect(isChecked()).toBe(true);
+        expect(screen.getByRole('button', { name: 'Mark incomplete' })).not.toBeNull();
+        expect(container.querySelector('.task-row__strike')).toBeNull();
+        await Promise.resolve();
+        expect(isChecked()).toBe(true);
+        expect(toggleComplete).toHaveBeenCalledTimes(1);
+
+        // A second swipe during persistence must not toggle the task back
+        swipeRow(surface, pointerType, 150);
+        expect(toggleComplete).toHaveBeenCalledTimes(1);
+        expect(isChecked()).toBe(true);
+
+        setCompleted(true);
+        expect(isChecked()).toBe(true);
+        setCompleted(false);
+        expect(isChecked()).toBe(false);
+    });
+
+    it('restores unchecked styling if swipe completion fails', async () => {
+        const error = new Error('Database write failed');
+        const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        toggleComplete.mockRejectedValueOnce(error);
+        const { container } = render(() => <TaskRows items={[makeTask()]} onReorder={() => {}} onOpen={() => {}} />);
+        const surface = getSurface(container);
+        Object.defineProperty(surface, 'clientWidth', { value: 300 });
+
+        try {
+            swipeRow(surface, 'touch', 150);
+            expect(container.querySelector('.task-card--completed')).not.toBeNull();
+            await vi.waitFor(() => expect(container.querySelector('.task-card--completed')).toBeNull());
+            expect(logError).toHaveBeenCalledWith("Failed to complete row 'future-task'", error);
+            expect(screen.getByRole('button', { name: 'Mark complete' })).not.toBeNull();
+        } finally {
+            logError.mockRestore();
+        }
+    });
+
+    it.each(['pointerup', 'pointercancel'])('clears an uncommitted swipe on %s', (releaseType) => {
+        const { container } = render(() => <TaskRows items={[makeTask()]} onReorder={() => {}} onOpen={() => {}} />);
+        const surface = getSurface(container);
+        Object.defineProperty(surface, 'clientWidth', { value: 300 });
+
+        swipeRow(surface, 'touch', releaseType === 'pointercancel' ? 150 : 50, releaseType);
+
+        expect(container.querySelector('.task-card--completed')).toBeNull();
+        expect(container.querySelector('.task-row__strike')).toBeNull();
+        expect(toggleComplete).not.toHaveBeenCalled();
+    });
+
     it('hides the row whose detail view is open', () => {
         const { container } = render(() => (
             <TaskRows
@@ -166,3 +229,18 @@ describe('TaskRows', () => {
         expect(container.querySelector('.task-card__check-progress')).not.toBeNull();
     });
 });
+
+function swipeRow(surface: HTMLElement, pointerType: string, distance: number, releaseType = 'pointerup'): void {
+    const options = { bubbles: true, pointerId: 1, pointerType, button: 0, clientY: 20 };
+    surface.dispatchEvent(new PointerEvent('pointerdown', { ...options, clientX: 20 }));
+    document.dispatchEvent(new PointerEvent('pointermove', { ...options, clientX: 20 + distance }));
+    document.dispatchEvent(new PointerEvent(releaseType, { ...options, clientX: 20 + distance }));
+}
+
+function getSurface(container: HTMLElement): HTMLElement {
+    const surface = container.querySelector<HTMLElement>('.task-row__surface');
+    if (!surface) {
+        throw new Error('expected a shared task row gesture surface');
+    }
+    return surface;
+}
