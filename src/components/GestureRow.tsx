@@ -146,6 +146,8 @@ function GestureRow(props: GestureRowProps): JSX.Element {
         createInitialRowGestureState({ deleteRevealed: props.deleteRevealed }, REVEAL_WIDTH_PX)
     );
 
+    const [completionPending, setCompletionPending] = createSignal(false);
+
     const itemStyle = createMemo(() => transformStyle(sortable.transform));
     const isDraggingThis = () => dndState.active.draggableId === props.id;
     const hideDuringDrag = () => props.hideDuringDrag ?? true;
@@ -156,7 +158,16 @@ function GestureRow(props: GestureRowProps): JSX.Element {
         return `translateX(${gesture().revealOffsetX}px)`;
     });
 
+    createEffect(() => {
+        if (completed()) {
+            setCompletionPending(false);
+        }
+    });
+
     const visualCompleted = createMemo(() => {
+        if (completionPending()) {
+            return true;
+        }
         const g = gesture();
         if (g.phase === 'check-stroke' && !completed()) {
             return g.checkProgress >= 1;
@@ -264,7 +275,7 @@ function GestureRow(props: GestureRowProps): JSX.Element {
                 case 'MARK_COMPLETE':
                     markInteractionConsumed();
                     if (!completed() && props.onComplete) {
-                        void props.onComplete();
+                        void completeRow();
                     }
                     break;
                 case 'SET_REVEAL':
@@ -282,8 +293,21 @@ function GestureRow(props: GestureRowProps): JSX.Element {
         }
     }
 
+    async function completeRow(): Promise<void> {
+        try {
+            await props.onComplete?.();
+        } catch (error) {
+            setCompletionPending(false);
+            console.error(`Failed to complete row '${props.id}'`, error);
+        }
+    }
+
     function dispatch(action: Parameters<typeof reduceRowGesture>[1], pointerX = 0, pointerY = 0) {
         const result = reduceRowGesture(gesture(), action, gestureConfig);
+        // Keep the checked preview until persisted props acknowledge completion
+        if (result.effects.some((effect) => effect.type === 'MARK_COMPLETE') && !completed() && props.onComplete) {
+            setCompletionPending(true);
+        }
         setGesture(result.state);
         applyEffects(result.effects, pointerX, pointerY);
 
@@ -458,7 +482,7 @@ function GestureRow(props: GestureRowProps): JSX.Element {
                 y: event.clientY,
                 time: nowMs(),
                 deleteRevealed: deleteRevealedForDown,
-                allowCheckSwipe: allowCheckSwipe() && !completed(),
+                allowCheckSwipe: allowCheckSwipe() && !completed() && !completionPending(),
                 cardWidth,
                 surfaceLeft,
             },

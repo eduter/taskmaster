@@ -31,8 +31,8 @@ function TaskRow(props: TaskRowProps): JSX.Element {
         }
     }
 
-    function completeTask(): void {
-        void toggleAndMaybeCelebrate();
+    function completeTask(): Promise<void> {
+        return toggleAndMaybeCelebrate();
     }
 
     function handleCheckClick(event: MouseEvent): void {
